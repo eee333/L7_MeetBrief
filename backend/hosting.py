@@ -1,8 +1,6 @@
-"""Routes and access control for the single-owner Vercel installation."""
+"""Public Vercel API. Meeting history stays in each browser."""
 import hashlib
-import hmac
-import os
-import secrets
+from threading import Lock
 import tempfile
 import time
 from typing import Literal
@@ -21,46 +19,37 @@ from .services.google_drive import HOSTS
 from .services.yandex_disk import download
 
 
-def signature(secret,stamp):
-    return hmac.new(secret.encode(),('meetbrief:'+stamp).encode(),hashlib.sha256).hexdigest()
-
-
-def valid(secret,cookie):
-    stamp,_,mac=cookie.partition('.')
-    return (stamp.isascii() and stamp.isdigit() and len(stamp)<=11
-            and int(stamp)>time.time() and mac.isascii() and secrets.compare_digest(signature(secret,stamp),mac))
-
-
-def install(app):
-    @app.middleware('http')
-    async def protect(req:Request,call_next):
-        secret=os.getenv('MEETBRIEF_PASSWORD','')
-        if len(secret)<16:
-            return JSONResponse({'detail':'Задайте MEETBRIEF_PASSWORD длиной от 16 символов.'},503)
-        path=req.url.path
-        if req.method!='GET' and req.headers.get('origin') not in (None,'https://'+req.headers['host']):
-            return Response(status_code=403)
-        if path=='/api/login' and req.method=='POST':
-            if not secrets.compare_digest(await req.body(),secret.encode()):
-                return JSONResponse({'detail':'Неверный пароль.'},401)
-            stamp=str(int(time.time())+43200)
-            response=JSONResponse({'ok':True})
-            response.set_cookie('__Host-meetbrief',stamp+'.'+signature(secret,stamp),
-                                secure=True,httponly=True,samesite='strict',max_age=43200)
-            return response
-        if not valid(secret,req.cookies.get('__Host-meetbrief','')):
-            return JSONResponse({'detail':'Введите пароль MeetBrief.'},401)
-        response=await call_next(req)
-        response.headers['Cache-Control']='private, no-store'
-        return response
-
-    @app.post('/api/logout')
-    def logout(response:Response):
-        response.delete_cookie('__Host-meetbrief',secure=True,httponly=True,samesite='strict')
-        return {}
-
 app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
-install(app)
+
+# Best-effort burst protection per function instance, not a billing ceiling.
+_counts={}
+_window=-1
+_lock=Lock()
+
+
+def allow_request(client):
+    global _window
+    minute=int(time.monotonic()//60)
+    with _lock:
+        if minute!=_window:
+            _counts.clear()
+            _window=minute
+        _counts[client]=_counts.get(client,0)+1
+        return _counts[client]<=12
+
+
+@app.middleware('http')
+async def public_api(req:Request,call_next):
+    if req.method!='GET' and req.headers.get('origin') not in (None,'https://'+req.headers['host']):
+        return Response(status_code=403)
+    if req.method=='POST' and req.url.path.rstrip('/') in {'/api/speech','/api/import','/api/summary'}:
+        client=req.headers.get('x-vercel-forwarded-for') or (req.client.host if req.client else 'unknown')
+        if not allow_request(client):
+            return JSONResponse({'detail':'Слишком много запросов. Повторите через минуту.'},
+                                429,headers={'Retry-After':'60'})
+    response=await call_next(req)
+    response.headers['Cache-Control']='private, no-store'
+    return response
 
 
 @app.exception_handler(ValueError)

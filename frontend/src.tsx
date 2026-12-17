@@ -7,7 +7,6 @@ const json=(data:any)=>({method:'POST',headers:{'Content-Type':'application/json
 const api='/api/meetings'
 async function checked(url:string,opts?:RequestInit){
  const r=await fetch(url,opts)
- if(r.status===401&&url!='/api/login')window.dispatchEvent(new Event('login-required'))
  if(!r.ok) throw Error(r.status===413?'Файл слишком большой':(await r.json().catch(()=>({}))).detail||'Сервер не ответил. Проверьте историю и повторите попытку.')
  return r
 }
@@ -17,17 +16,10 @@ async function ask(url:string,opts?:RequestInit){
 const done=(m:any)=>['Готово','Ошибка'].includes(m.status)
 const date=(x:string)=>new Date(x).toLocaleString('ru',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})
 function App(){
- const [locked,setLocked]=useState(false)
  const [error,setError]=useState('')
  const [config,setConfig]=useState<any>(null)
  const [attempt,retry]=useState(0)
  useEffect(()=>{
-   const lock=()=>{setConfig(null);setError('');setLocked(true)}
-   window.addEventListener('login-required',lock)
-   return ()=>window.removeEventListener('login-required',lock)
- },[])
- useEffect(()=>{
-   if(locked)return
    const controller=new AbortController()
    const timer=setTimeout(()=>controller.abort(),20000)
    let active=true
@@ -36,7 +28,6 @@ function App(){
      try{
        const r=await fetch('/api/health',{cache:'no-store',signal:controller.signal})
        if(!active)return
-       if(r.status===401){setLocked(true);return}
        const data=await r.json().catch(()=>null)
        if(!r.ok)throw Error(data?.detail||'Сервер MeetBrief недоступен (HTTP '+r.status+'). Проверьте журнал функции в Vercel.')
        const local=['localhost','127.0.0.1','[::1]'].includes(location.hostname)
@@ -49,23 +40,13 @@ function App(){
    }
    connect()
    return ()=>{active=false;clearTimeout(timer);controller.abort()}
- },[locked,attempt])
- if(!locked&&config)return <Workspace cfg={config}/>
- if(!locked)return <section className="max-w-md"><article><h1>MeetBrief</h1>
+ },[attempt])
+ if(config)return <Workspace cfg={config}/>
+ return <section className="max-w-md"><article><h1>MeetBrief</h1>
  {error?<><p role="alert" className="my-4 text-red-700">{error}</p>
  <button className="primary w-full" onClick={()=>retry(n=>n+1)}>Повторить подключение</button></>:
  <p className="flex gap-2 mt-4"><LoaderCircle className="animate-spin"/>Подключение к серверу…</p>}
  </article></section>
- return <section className="max-w-md"><article><h1>MeetBrief</h1>
- <form onSubmit={async e=>{
-   e.preventDefault()
-   const body=String(new FormData(e.currentTarget).get('password'))
-   try{await ask('/api/login',{method:'POST',body});setError('');setLocked(false)}
-   catch(err:any){setError(err.message)}
- }}>
- <input className="border rounded-lg my-5 px-3" name="password" autoComplete="current-password" type="password" placeholder="Пароль MeetBrief" required/>
- {error&&<p role="alert">{error}</p>}<button className="primary w-full">Войти</button>
- </form></article></section>
 }
 function Workspace({cfg}:{cfg:any}){
  const [list,L]=useState<any[]>([]),[id,I]=useState(0),[m,M]=useState<any>(),[settings,S]=useState<any>(),[q,Q]=useState(''),[cloud,D]=useState(false),[busy,B]=useState(''),[error,E]=useState(''),[drag,G]=useState(false),[link,U]=useState(''),[tab,T]=useState(false),[menu,H]=useState(false),[content,K]=useState('full'),[side,A]=useState(false),[copy,P]=useState(false)
@@ -191,7 +172,6 @@ function Workspace({cfg}:{cfg:any}){
  {list.filter(x=>x.title.toLowerCase().includes(q.toLowerCase())).map(x=><button key={x.id} className={'row '+(x.id===id?'selected':'')} onClick={()=>open(x.id)}><span className="truncate">{x.title}</span><small>{date(x.date)} · {x.status}</small></button>)}
  </div>
  <button className="justify-start border-t border-white/10 rounded-none pt-5" onClick={async()=>{S({});A(false);try{S(await ask('/api/settings'))}catch{S({state:'Сервер недоступен'})}}}><Settings/>Настройки</button>
- {cfg.hosted&&<button onClick={async()=>{await ask('/api/logout',{method:'POST'});location.reload()}}>Выйти</button>}
  </aside>
  <main className="flex-1 min-w-0">
  <header><button className="md:hidden" onClick={()=>A(true)}><Menu/></button><Video/> {id?'Встреча':'Новая встреча'}<span className="ml-auto text-xs flex items-center gap-2 font-normal"><b className="bg-emerald-500 rounded-full w-2 h-2"/>{cfg.hosted?'Облачный режим':'Локальный режим'}</span></header>

@@ -5,19 +5,27 @@ from backend import hosting
 from backend.config import binary
 
 
-def test_auth_and_export(monkeypatch):
-    password='testing-only-password'
-    monkeypatch.setenv('MEETBRIEF_PASSWORD',password)
+def test_public_export():
     with TestClient(hosting.app,base_url='https://testserver') as c:
-        assert c.get('/api/health').status_code==401
-        assert c.post('/api/login',content='bad').status_code==401
-        assert c.post('/api/login',content=password).status_code==200
         assert c.get('/api/health').json()['hosted']
         assert c.post('/api/export',headers={'Origin':'https://outside.org'}).status_code==403
         doc=dict(title='Тема',name='test',duration=5,date='2026-12-17',transcript='Тест')
         assert 'Тест' in c.post('/api/export?format=txt&content=transcript',json=doc).text
-        assert c.post('/api/logout').is_success
-        assert c.get('/api/health').status_code==401
+        assert not c.cookies
+        assert c.post('/api/login').status_code==404
+        assert c.post('/api/logout').status_code==404
+
+
+def test_public_analysis(monkeypatch):
+    monkeypatch.setattr(hosting,'analyze',lambda text: {'title':text})
+    monkeypatch.setattr(hosting,'_counts',{})
+    monkeypatch.setattr(hosting.time,'monotonic',lambda:120)
+    with TestClient(hosting.app,base_url='https://testserver') as c:
+        for _ in range(12):
+            r=c.post('/api/summary',json={'transcript':'Тест'})
+            assert r.json()['summary']['title']=='Тест'
+        assert c.post('/api/summary',json={'transcript':'Тест'}).status_code==429
+        assert c.get('/api/health').is_success
 
 
 @pytest.mark.parametrize('ext',['webm','mp4'])
