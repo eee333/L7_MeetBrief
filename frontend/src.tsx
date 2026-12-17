@@ -19,12 +19,43 @@ const date=(x:string)=>new Date(x).toLocaleString('ru',{day:'numeric',month:'sho
 function App(){
  const [locked,setLocked]=useState(false)
  const [error,setError]=useState('')
+ const [config,setConfig]=useState<any>(null)
+ const [attempt,retry]=useState(0)
  useEffect(()=>{
-   const lock=()=>setLocked(true)
+   const lock=()=>{setConfig(null);setError('');setLocked(true)}
    window.addEventListener('login-required',lock)
    return ()=>window.removeEventListener('login-required',lock)
  },[])
- if(!locked)return <Workspace/>
+ useEffect(()=>{
+   if(locked)return
+   const controller=new AbortController()
+   const timer=setTimeout(()=>controller.abort(),20000)
+   let active=true
+   setError('')
+   async function connect(){
+     try{
+       const r=await fetch('/api/health',{cache:'no-store',signal:controller.signal})
+       if(!active)return
+       if(r.status===401){setLocked(true);return}
+       const data=await r.json().catch(()=>null)
+       if(!r.ok)throw Error(data?.detail||'Сервер MeetBrief недоступен (HTTP '+r.status+'). Проверьте журнал функции в Vercel.')
+       const local=['localhost','127.0.0.1','[::1]'].includes(location.hostname)
+       if(typeof data?.hosted!=='boolean'||(!local&&!data.hosted)||!data.size||!data.seconds)
+         throw Error('Сервер не подтвердил режим работы MeetBrief. Проверьте настройку API.')
+       if(active)setConfig(data)
+     }catch(err:any){
+       if(active)setError(err instanceof TypeError||controller.signal.aborted?'Не удалось подключиться к серверу MeetBrief.':err.message)
+     }finally{clearTimeout(timer)}
+   }
+   connect()
+   return ()=>{active=false;clearTimeout(timer);controller.abort()}
+ },[locked,attempt])
+ if(!locked&&config)return <Workspace cfg={config}/>
+ if(!locked)return <section className="max-w-md"><article><h1>MeetBrief</h1>
+ {error?<><p role="alert" className="my-4 text-red-700">{error}</p>
+ <button className="primary w-full" onClick={()=>retry(n=>n+1)}>Повторить подключение</button></>:
+ <p className="flex gap-2 mt-4"><LoaderCircle className="animate-spin"/>Подключение к серверу…</p>}
+ </article></section>
  return <section className="max-w-md"><article><h1>MeetBrief</h1>
  <form onSubmit={async e=>{
    e.preventDefault()
@@ -36,8 +67,8 @@ function App(){
  {error&&<p role="alert">{error}</p>}<button className="primary w-full">Войти</button>
  </form></article></section>
 }
-function Workspace(){
- const [list,L]=useState<any[]>([]),[id,I]=useState(0),[m,M]=useState<any>(),[cfg,C]=useState<any>({}),[settings,S]=useState<any>(),[q,Q]=useState(''),[cloud,D]=useState(false),[busy,B]=useState(''),[error,E]=useState(''),[drag,G]=useState(false),[link,U]=useState(''),[tab,T]=useState(false),[menu,H]=useState(false),[content,K]=useState('full'),[side,A]=useState(false),[copy,P]=useState(false)
+function Workspace({cfg}:{cfg:any}){
+ const [list,L]=useState<any[]>([]),[id,I]=useState(0),[m,M]=useState<any>(),[settings,S]=useState<any>(),[q,Q]=useState(''),[cloud,D]=useState(false),[busy,B]=useState(''),[error,E]=useState(''),[drag,G]=useState(false),[link,U]=useState(''),[tab,T]=useState(false),[menu,H]=useState(false),[content,K]=useState('full'),[side,A]=useState(false),[copy,P]=useState(false)
  const input=useRef<HTMLInputElement>(null)
  const [progress,setProgress]=useState('')
  async function browserJob(input:File|string|number){
@@ -115,7 +146,6 @@ function Workspace(){
    }finally{active=false;clearInterval(timer);setProgress('')}
  }
  function open(n=0){I(n);if(n!==id)M(null);T(false);E('');H(false);A(false);U('');K('full')}
- useEffect(()=>{ask('/api/health').then(C).catch(e=>E(e.message))},[])
  useEffect(()=>{
  let active=true,t:number
  async function update(){

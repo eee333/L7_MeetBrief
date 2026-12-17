@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from .services.transcription import transcribe,request
 from .services.ai_analyzer import analyze,Summary
 
-from .config import temp,limit,maximum,key,model,speech,cfg
+from .config import temp,limit,maximum,key,model,speech,cfg,build
 from .services.exporters import render
 from .services.google_drive import HOSTS
 from .services.yandex_disk import download
@@ -71,7 +71,7 @@ def invalid(_,exc):
 
 @app.get('/api/health')
 def health():
-    return dict(app='MeetBrief',hosted=True,size=limit//1048576,seconds=maximum,
+    return dict(app='MeetBrief',hosted=True,build=build,size=limit//1048576,seconds=maximum,
                 minimum=int(cfg['MIN_VIDEO_DURATION_SEC']),key=bool(key))
 
 

@@ -10,8 +10,8 @@ def build_stamp():
              *(root/'backend').rglob('*.py')]
     return str(max(p.stat().st_mtime_ns for p in files if p.exists()))
 
-build = build_stamp()
 hosted = os.getenv('MEETBRIEF_CLOUD')=='1'
+build = os.getenv('VERCEL_GIT_COMMIT_SHA','cloud')[:12] if hosted else build_stamp()
 defaults = dict(APP_PORT='8000',APP_HOST='127.0.0.1',OPENAI_API_KEY='',
                 TRANSCRIPTION_MODEL='gpt-4o-mini-transcribe',SUMMARY_MODEL='gpt-4o-mini',
                 MIN_VIDEO_DURATION_SEC='1',MAX_VIDEO_DURATION_SEC='600',MAX_FILE_SIZE_MB='500',
