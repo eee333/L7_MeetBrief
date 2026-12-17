@@ -5,26 +5,20 @@ import os
 import secrets
 import tempfile
 import time
-from functools import lru_cache
+from typing import Literal
 from pathlib import Path
-from uuid import UUID
+from urllib.parse import urlsplit
 
-from fastapi import HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import text
-from starlette.concurrency import run_in_threadpool
+from .services.transcription import transcribe,request
+from .services.ai_analyzer import analyze,Summary
 
-from .config import temp,limit
-from .database import engine,Base,Session,Part
-from .workers.jobs import enqueue
-
-CHUNK=3*1024*1024
-
-
-class Finish(BaseModel):
-    name:str=Field(min_length=1,max_length=255)
-    size:int=Field(gt=0,le=limit)
+from .config import temp,limit,maximum,key,model,speech,cfg
+from .services.exporters import render
+from .services.google_drive import HOSTS
+from .services.yandex_disk import download
 
 
 def signature(secret,stamp):
@@ -35,55 +29,6 @@ def valid(secret,cookie):
     stamp,_,mac=cookie.partition('.')
     return (stamp.isascii() and stamp.isdigit() and len(stamp)<=11
             and int(stamp)>time.time() and mac.isascii() and secrets.compare_digest(signature(secret,stamp),mac))
-
-
-@lru_cache(maxsize=1)
-def initialize():
-    with engine.begin() as conn:
-        conn.execute(text('SELECT pg_advisory_xact_lock(17481221)'))
-        Base.metadata.create_all(conn)
-
-
-def cleanup():
-    with Session.begin() as s:
-        s.query(Part).filter(Part.created<time.time()-86400).delete()
-        s.execute(text("""UPDATE meetings SET status='Ошибка',error='Обработка прервана. Повторите попытку.'
-                          WHERE status NOT IN ('Готово','Ошибка')
-                          AND started_at < :cutoff"""),{'cutoff':time.time()-600})
-
-
-def store(token,number,data):
-    if number<0 or not 0<len(data)<=CHUNK or number*CHUNK+len(data)>limit:
-        raise HTTPException(413,'Недопустимый размер части видео.')
-    with Session.begin() as s:
-        s.merge(Part(token=str(token),number=number,payload=data,created=time.time()))
-
-
-def discard(token:UUID):
-    with Session.begin() as s:
-        s.query(Part).filter_by(token=str(token)).delete()
-
-
-def finish(token:UUID,info:Finish):
-    if not info.name.lower().endswith(('.mp4','.webm')):
-        raise HTTPException(400,'Нужен MP4 или WebM.')
-    with tempfile.TemporaryDirectory(dir=temp,prefix='mb-') as folder:
-        path=Path(folder)/'video'
-        try:
-            with Session() as s,path.open('wb') as out:
-                rows=s.query(Part).filter_by(token=str(token)).order_by(Part.number).yield_per(1)
-                for i,row in enumerate(rows):
-                    if row.number!=i or len(row.payload)!=min(CHUNK,info.size-out.tell()):
-                        raise HTTPException(400,'Повреждённая часть файла.')
-                    out.write(row.payload)
-                if out.tell()!=info.size:
-                    raise HTTPException(400,'Загрузка не завершена.')
-        finally:
-            discard(token)
-        try:
-            return dict(id=enqueue(path,info.name,'Компьютер'))
-        except ValueError as exc:
-            raise HTTPException(400,str(exc)) from None
 
 
 def install(app):
@@ -103,31 +48,108 @@ def install(app):
             response.set_cookie('__Host-meetbrief',stamp+'.'+signature(secret,stamp),
                                 secure=True,httponly=True,samesite='strict',max_age=43200)
             return response
-        cron=os.getenv('CRON_SECRET','')
-        scheduled=path=='/api/cleanup' and cron and secrets.compare_digest(
-            req.headers.get('authorization','').encode(),('Bearer '+cron).encode())
-        if not scheduled and not valid(secret,req.cookies.get('__Host-meetbrief','')):
+        if not valid(secret,req.cookies.get('__Host-meetbrief','')):
             return JSONResponse({'detail':'Введите пароль MeetBrief.'},401)
-        await run_in_threadpool(initialize)
-        if path in ('/api/health','/api/cleanup'):
-            await run_in_threadpool(cleanup)
         response=await call_next(req)
         response.headers['Cache-Control']='private, no-store'
         return response
-
-    @app.get('/api/cleanup')
-    def scheduled_cleanup():
-        return {'ok':True}
 
     @app.post('/api/logout')
     def logout(response:Response):
         response.delete_cookie('__Host-meetbrief',secure=True,httponly=True,samesite='strict')
         return {}
 
-    @app.put('/api/uploads/{token}/{number}')
-    async def put(token:UUID,number:int,req:Request):
-        await run_in_threadpool(store,token,number,await req.body())
-        return {}
+app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
+install(app)
 
-    app.post('/api/uploads/{token}')(finish)
-    app.delete('/api/uploads/{token}')(discard)
+
+@app.exception_handler(ValueError)
+def invalid(_,exc):
+    message=str(exc) if type(exc) is ValueError else 'Не удалось обработать данные.'
+    return JSONResponse({'detail':message},400)
+
+
+@app.get('/api/health')
+def health():
+    return dict(app='MeetBrief',hosted=True,size=limit//1048576,seconds=maximum,
+                minimum=int(cfg['MIN_VIDEO_DURATION_SEC']),key=bool(key))
+
+
+@app.get('/api/settings')
+def settings():
+    state='Ключ не задан'
+    if key:
+        try:
+            request('models')
+            state='Подключено'
+        except Exception:
+            state='Ошибка подключения'
+    return dict(**health(),speech=speech,model=model,db='SQLite в этом браузере',state=state)
+
+
+@app.post('/api/speech')
+def speech_to_text(file:UploadFile):
+    from av import open as open_media
+    with tempfile.TemporaryDirectory(dir=temp) as folder:
+        path=Path(folder)/'audio.mp3'
+        path.write_bytes(file.file.read(4200001))
+        if path.stat().st_size>4200000:
+            raise HTTPException(413,'Аудио превышает лимит.')
+        with open_media(str(path),format='mp3') as src:
+            if not src.duration or src.duration>(maximum+1)*1000000:
+                raise ValueError('Проверьте продолжительность аудио.')
+        return dict(transcript=transcribe(path),speech=speech)
+
+
+class Link(BaseModel):
+    url:str=Field(max_length=8192)
+    known:list[str]=Field(default_factory=list,max_length=20000)
+
+
+@app.post('/api/import')
+def cloud(link:Link):
+    from .services.media import probe,extract
+    with tempfile.TemporaryDirectory(dir=temp) as folder:
+        path=Path(folder)/'video'
+        url=link.url.strip()
+        google=urlsplit(url).hostname in HOSTS
+        try:
+            name=download(url,path,google)
+        except ValueError:
+            raise
+        except Exception:
+            raise HTTPException(400,'Ошибка скачивания. Загрузите видео с компьютера.') from None
+        with path.open('rb') as stream:
+            digest=hashlib.file_digest(stream,'sha256').hexdigest()
+        if digest in link.known:
+            return dict(digest=digest)
+        duration=probe(path)
+        return dict(name=name,digest=digest,duration=duration,speech=speech,
+                    source='Google Диск' if google else 'Яндекс Диск',
+                    transcript=transcribe(extract(path)))
+
+
+class Transcript(BaseModel):
+    transcript:str=Field(min_length=1,max_length=150000)
+
+
+@app.post('/api/summary')
+def summary(data:Transcript):
+    return dict(model=model,summary=analyze(data.transcript))
+
+
+class Document(Transcript):
+    title:str
+    name:str
+    date:str
+    duration:float
+    summary:Summary|None=None
+
+
+@app.post('/api/export')
+def export(data:Document,format:Literal['pdf','md','txt'],content:Literal['summary','transcript','full']):
+    if not data.summary and content!='transcript':
+        raise HTTPException(409,'Нет конспекта.')
+    from types import SimpleNamespace
+    output=render(SimpleNamespace(**data.model_dump()),format,content)
+    return Response(output,media_type={'pdf':'application/pdf','md':'text/markdown','txt':'text/plain'}[format])

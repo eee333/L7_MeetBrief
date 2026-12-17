@@ -17,9 +17,6 @@ from .services.exporters import render
 
 @asynccontextmanager
 async def lifespan(app):
-    if hosted:
-        yield
-        return
     Base.metadata.create_all(engine)
     with Session.begin() as s:
         s.query(Meeting).filter(~Meeting.status.in_(['Готово','Ошибка'])).update(dict(status='Ошибка',error='Обработка прервана'))
@@ -29,18 +26,17 @@ async def lifespan(app):
     pool.shutdown()
 
 app=FastAPI(lifespan=lifespan)
-if not hosted:
-    app.add_middleware(TrustedHostMiddleware,allowed_hosts=['localhost','127.0.0.1','testserver'])
+app.add_middleware(TrustedHostMiddleware,allowed_hosts=['localhost','127.0.0.1','testserver'])
 @app.middleware('http')
 async def guard(req:Request,call_next):
-    if not hosted and req.method!='GET' and req.headers.get('origin') not in (None,'http://'+req.headers['host']):
+    if req.method!='GET' and req.headers.get('origin') not in (None,'http://'+req.headers['host']):
         return Response(status_code=403)
     if int(req.headers.get('content-length',0))>limit+65536: return Response(status_code=413)
     return await call_next(req)
 
 @app.get('/api/health')
 def health():
-    return dict(app='MeetBrief',build=build,hosted=hosted,size=limit//1048576,seconds=maximum,key=bool(key))
+    return dict(app='MeetBrief',build=build,hosted=False,size=limit//1048576,seconds=maximum,key=bool(key))
 
 @app.get('/api/settings')
 def settings():
@@ -50,7 +46,7 @@ def settings():
             request('models')
             state='Подключено'
         except Exception: state='Ошибка подключения'
-    return dict(**health(),speech=speech,model=model,db='PostgreSQL' if hosted else str(db),state=state)
+    return dict(**health(),speech=speech,model=model,db=str(db),state=state)
 
 downloads={}
 
@@ -115,16 +111,12 @@ def get(i:int):
 def retry(i:int):
     with lock:
         with Session.begin() as s:
-            m=s.get(Meeting,i,with_for_update=hosted)
+            m=s.get(Meeting,i)
             if not m or m.status!='Ошибка' or not m.transcript: raise HTTPException(409,'Загрузите видео повторно')
             m.status='В очереди'
-            if hosted:
-                import time
-                m.started_at=time.time()
             m.error=None
             s.add(m)
-    if hosted: process(i,None,m.transcript)
-    else: pool.submit(process,i,None,m.transcript)
+    pool.submit(process,i,None,m.transcript)
     return dict(id=i)
 
 @app.delete(item)
@@ -142,9 +134,4 @@ def export(i:int,format:Literal['pdf','md','txt']='md',content:Literal['summary'
     title=re.sub(r'[^\w.-]+','_',m.title)[:80]
     name=quote(f'MeetBrief_{title}_{m.date[:10]}.{format}')
     return Response(render(m,format,content),media_type={'pdf':'application/pdf','txt':'text/plain','md':'text/markdown'}[format],headers={'Content-Disposition':"attachment; filename*=UTF-8''"+name})
-
-if hosted:
-    from .hosting import install
-    install(app)
-else:
-    app.mount('/',StaticFiles(directory=root/'frontend/dist',html=True,check_dir=False))
+app.mount('/',StaticFiles(directory=root/'frontend/dist',html=True,check_dir=False))

@@ -8,5 +8,4 @@ reportlab
 pytest
 pydantic>=2
 av==16.1.0; sys_platform == 'linux'
-psycopg[binary]>=3.2,<4; sys_platform == 'linux'
 font-roboto; sys_platform == 'linux'
