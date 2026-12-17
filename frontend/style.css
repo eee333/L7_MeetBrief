@@ -1,0 +1,39 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+@layer components {
+body{font:14px/1.6 "Segoe UI",sans-serif;background:#f6f7fc;color:#191e36}
+aside{@apply flex flex-col sticky top-0 h-screen text-white p-5; width:274px;background:#171b32}
+i,button{@apply flex items-center justify-center gap-2 rounded-xl font-medium transition}
+i,.primary{background:linear-gradient(115deg,#7963ff,#5946ed);color:white;box-shadow:0 4px 12px #5142ed26}
+i{width:37px;height:37px}
+button{padding:11px 16px;font-weight:600}
+button svg,label svg,header svg{width:18px;height:18px}
+button:hover{background-color:#8383b51a}
+.primary:hover{filter:brightness(1.1)}
+h4{margin:32px 0 12px;color:#abb2cd;font-weight:600}
+label{background:#242940;color:#939dbd;border:1px solid #333850;border-radius:10px}
+input{background:transparent;width:100%;outline:none;padding:9px 0}
+.row{@apply block text-left w-full}
+.row span,small{display:block}
+small{color:#adb4d1}
+.selected{background:#383763}
+header{@apply flex items-center gap-3 bg-white border-b border-slate-200 px-8 font-semibold text-slate-600; height:70px}
+section{max-width:790px;margin:clamp(36px,9vh,110px) auto;padding:0 24px 40px;overflow-wrap:anywhere}
+h1{font-size:34px;letter-spacing:-1px;font-weight:700}
+h2{font-size:20px;font-weight:650;margin:20px 0 4px;letter-spacing:-.4px}
+p{color:#6c748c}
+article{background:white;border:1px solid #e3e6f1;border-radius:22px;padding:26px;box-shadow:0 10px 36px #25265c08;overflow-wrap:anywhere}
+nav{@apply flex rounded-xl p-1 mb-6; background:#f1f2f8}
+nav button{flex:1;color:#656d85;border-radius:9px}
+.active{background:white;color:#604ced;box-shadow:0 2px 6px #26335c17}
+.zone{@apply flex flex-col items-center justify-center rounded-2xl;min-height:320px;border:2px dashed #c6c2fc;background:#fafaff}
+.drag{background:#ecebff}
+.zone button{margin-top:24px;padding:12px 26px}
+.art{position:relative;color:#9582ff;margin:10px}
+.art div{position:relative;background:linear-gradient(145deg,#a699ff,#5742ec);border:2px solid white;color:white;border-radius:14px;font-size:24px;width:76px;line-height:54px;padding-left:4px;transform:rotate(-7deg);box-shadow:0 7px 14px #584ad232}
+.art:before{content:'';position:absolute;inset:-6px -6px 6px 6px;background:#d8d4ff;transform:rotate(9deg);border-radius:14px}
+.art svg{position:absolute;right:-40px;top:-10px}
+.art svg:last-child{left:-32px;top:36px;width:17px}
+@media(max-width:767px){aside{display:none;position:fixed;z-index:20}aside.show{display:flex}section{padding:0 12px}header{padding:0 8px}article{padding:13px}nav button{padding:9px 3px;font-size:12px}}
+}

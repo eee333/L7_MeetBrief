@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+sqlalchemy>=2
+httpx
+python-dotenv
+python-multipart
+reportlab
+pytest
+pydantic>=2
