@@ -6,12 +6,33 @@ import './style.css'
 const api='/api/meetings'
 async function ask(url:string,opts?:RequestInit){
  const r=await fetch(url,opts)
- if(!r.ok) throw Error(r.status===413?'Файл слишком большой':(await r.json()).detail)
+ if(r.status===401&&url!='/api/login')window.dispatchEvent(new Event('login-required'))
+ if(!r.ok) throw Error(r.status===413?'Файл слишком большой':(await r.json().catch(()=>({}))).detail||'Сервер не ответил. Проверьте историю и повторите попытку.')
  return r.json()
 }
 const done=(m:any)=>['Готово','Ошибка'].includes(m.status)
 const date=(x:string)=>new Date(x).toLocaleString('ru',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})
 function App(){
+ const [locked,setLocked]=useState(false)
+ const [error,setError]=useState('')
+ useEffect(()=>{
+   const lock=()=>setLocked(true)
+   window.addEventListener('login-required',lock)
+   return ()=>window.removeEventListener('login-required',lock)
+ },[])
+ if(!locked)return <Workspace/>
+ return <section className="max-w-md"><article><h1>MeetBrief</h1>
+ <form onSubmit={async e=>{
+   e.preventDefault()
+   const body=String(new FormData(e.currentTarget).get('password'))
+   try{await ask('/api/login',{method:'POST',body});setError('');setLocked(false)}
+   catch(err:any){setError(err.message)}
+ }}>
+ <input className="border rounded-lg my-5 px-3" name="password" autoComplete="current-password" type="password" placeholder="Пароль MeetBrief" required/>
+ {error&&<p role="alert">{error}</p>}<button className="primary w-full">Войти</button>
+ </form></article></section>
+}
+function Workspace(){
  const [list,L]=useState<any[]>([]),[id,I]=useState(0),[m,M]=useState<any>(),[cfg,C]=useState<any>({}),[settings,S]=useState<any>(),[q,Q]=useState(''),[cloud,D]=useState(false),[busy,B]=useState(''),[error,E]=useState(''),[drag,G]=useState(false),[link,U]=useState(''),[tab,T]=useState(false),[menu,H]=useState(false),[content,K]=useState('full'),[side,A]=useState(false),[copy,P]=useState(false)
  const input=useRef<HTMLInputElement>(null)
  const [progress,setProgress]=useState('')
@@ -19,7 +40,7 @@ function App(){
    if(busy)return
    const token=crypto.randomUUID()
    let active=true
-   const timer=setInterval(async()=>{
+   const timer=cfg.hosted?undefined:setInterval(async()=>{
      try{
        const {size,total}=await ask('/api/imports/'+token)
        const mb=(n:number)=>(n/1048576).toFixed(1)
@@ -27,7 +48,7 @@ function App(){
      }catch{}
    },1500)
    try{
-     await run('/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:link.trim(),token})},'Скачивание видео с диска')
+     await run('/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:link.trim(),token})},cfg.hosted?'Скачивание и анализ видео…':'Скачивание видео с диска')
    }finally{active=false;clearInterval(timer);setProgress('')}
  }
  function open(n=0){I(n);if(n!==id)M(null);T(false);E('');H(false);A(false);U('');K('full')}
@@ -54,9 +75,24 @@ function App(){
  B(label);E('')
  try{const data=await ask(api+path,opts);open(data.id||0)}catch(e:any){E(e.message)}finally{B('')}
  }
- function upload(f?:File){
- if(!f)return
+ async function upload(f?:File){
+ if(!f||busy||!cfg.size)return
  if(!/\.(mp4|webm)$/i.test(f.name)||f.size>cfg.size*1048576)return E('Выберите MP4 или WebM в пределах лимита')
+ if(cfg.hosted){
+   const url='/api/uploads/'+crypto.randomUUID(),chunk=3*1024*1024
+   B('Загрузка видео');E('')
+   try{
+     for(let start=0;start<f.size;start+=chunk){
+       await ask(url+'/'+start/chunk,{method:'PUT',body:f.slice(start,start+chunk)})
+       setProgress(Math.min(100,Math.floor(100*(start+chunk)/f.size))+'%')
+     }
+     B('Распознавание и анализ видео…');setProgress('')
+     const result=await ask(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:f.name,size:f.size})})
+     open(result.id)
+   }catch(err:any){E(err.message);fetch(url,{method:'DELETE'}).catch(()=>{})}
+   finally{B('');setProgress('')}
+   return
+ }
  const body=new FormData();body.append('file',f)
  run('/upload',{method:'POST',body},'Загрузка и проверка видео')
  }
@@ -75,9 +111,10 @@ function App(){
  {list.filter(x=>x.title.toLowerCase().includes(q.toLowerCase())).map(x=><button key={x.id} className={'row '+(x.id===id?'selected':'')} onClick={()=>open(x.id)}><span className="truncate">{x.title}</span><small>{date(x.date)} · {x.status}</small></button>)}
  </div>
  <button className="justify-start border-t border-white/10 rounded-none pt-5" onClick={async()=>{S({});A(false);try{S(await ask('/api/settings'))}catch{S({state:'Сервер недоступен'})}}}><Settings/>Настройки</button>
+ {cfg.hosted&&<button onClick={async()=>{await ask('/api/logout',{method:'POST'});location.reload()}}>Выйти</button>}
  </aside>
  <main className="flex-1 min-w-0">
- <header><button className="md:hidden" onClick={()=>A(true)}><Menu/></button><Video/> {id?'Встреча':'Новая встреча'}<span className="ml-auto text-xs flex items-center gap-2 font-normal"><b className="bg-emerald-500 rounded-full w-2 h-2"/>Локальный режим</span></header>
+ <header><button className="md:hidden" onClick={()=>A(true)}><Menu/></button><Video/> {id?'Встреча':'Новая встреча'}<span className="ml-auto text-xs flex items-center gap-2 font-normal"><b className="bg-emerald-500 rounded-full w-2 h-2"/>{cfg.hosted?'Облачный режим':'Локальный режим'}</span></header>
  <section>
  {error&&<p role="alert" className="bg-red-50 text-red-700 p-4 rounded-xl mb-5">{error}</p>}
  {busy||id&&!m?<article><LoaderCircle className="animate-spin mx-auto"/><center>{busy||'Загрузка'}<p>{progress}</p></center></article>:!id?<div className="text-center">
@@ -101,7 +138,7 @@ function App(){
  </div>}
  <p className="mt-5 text-[13px]">MP4, WebM　 •　 до {cfg.size} МБ　 •　 до {cfg.seconds/60} мин</p>
  </article>
- <div className="flex justify-center gap-2 mt-6 text-[13px] text-slate-500"><ShieldCheck className="shrink-0" size={18}/><p>Аудио и расшифровка передаются в OpenAI для анализа.<br/>Результаты хранятся только на этом компьютере.</p></div>
+ <div className="flex justify-center gap-2 mt-6 text-[13px] text-slate-500"><ShieldCheck className="shrink-0" size={18}/><p>Аудио и расшифровка передаются в OpenAI для анализа.<br/>{cfg.hosted?'Видео временно загружается в облако. Результаты хранятся в PostgreSQL.':'Результаты хранятся только на этом компьютере.'}</p></div>
  </div>:<>
  <h1>{m.title}</h1><p className="my-4">{date(m.date)} · {Math.round(m.duration)} сек · {m.source} · {m.status}</p>
  {!done(m)?<LoaderCircle className="animate-spin"/>:<>
@@ -117,7 +154,7 @@ function App(){
  return <div key={title}><h2>{title}</h2>{!j?v:v.length?v.map((x:any,k:number)=><li key={k}>{j===3?x.description+' · '+(x.owner||'Ответственный не указан')+' · '+(x.deadline||'Срок не указан'):x}</li>):'Не зафиксировано'}</div>})}</article>}
  </>}</>}
  </section></main>
- {settings&&<div className="fixed inset-0 z-30 bg-slate-950/40 grid place-items-center p-4" onClick={()=>S(null)}><article className="w-full max-w-md" onClick={e=>e.stopPropagation()}><button className="float-right" onClick={()=>S(null)}><X/></button><h2>Настройки</h2>OpenAI · {settings.state||'Проверка…'}<p>Распознавание · {settings.speech}<br/>Анализ · {settings.model}<br/>{cfg.size} МБ · {cfg.seconds} сек</p><h2>База данных</h2>{settings.db}<p className="mt-4">Для изменения параметров отредактируйте .env и перезапустите MeetBrief.</p></article></div>}
+ {settings&&<div className="fixed inset-0 z-30 bg-slate-950/40 grid place-items-center p-4" onClick={()=>S(null)}><article className="w-full max-w-md" onClick={e=>e.stopPropagation()}><button className="float-right" onClick={()=>S(null)}><X/></button><h2>Настройки</h2>OpenAI · {settings.state||'Проверка…'}<p>Распознавание · {settings.speech}<br/>Анализ · {settings.model}<br/>{cfg.size} МБ · {cfg.seconds} сек</p><h2>База данных</h2>{settings.db}<p className="mt-4">{cfg.hosted?'Настройки задаются в Vercel.':'Для изменения параметров отредактируйте .env и перезапустите MeetBrief.'}</p></article></div>}
  </div>
 }
 createRoot(document.getElementById('root')!).render(<App/>)

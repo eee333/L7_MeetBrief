@@ -1,4 +1,10 @@
 .env
+.env.*
+!.env.example
+.vercel/
+*.db*
+*.sqlite*
+*.log
 .venv/
 .runtime/
 data/

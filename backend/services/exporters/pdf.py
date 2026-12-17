@@ -9,8 +9,13 @@ from reportlab.lib import colors
 from threading import Lock
 
 lock=Lock()
-for name,file in [('Body','arial'),('Bold','arialbd')]:
-    pdfmetrics.registerFont(TTFont(name,'C:/Windows/Fonts/'+file+'.ttf'))
+from ...config import hosted
+for name,file,weight in [('Body','arial','Regular'),('Bold','arialbd','Bold')]:
+    path='C:/Windows/Fonts/'+file+'.ttf'
+    if hosted:
+        from importlib.resources import files
+        path=str(files('font_roboto')/'files'/f'Roboto-{weight}.ttf')
+    pdfmetrics.registerFont(TTFont(name,path))
 
 def page(c,doc):
     c.setFont('Body',10)

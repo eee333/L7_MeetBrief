@@ -1,18 +1,21 @@
-import hashlib,logging,shutil
+import hashlib,logging,shutil,time
 from threading import Lock
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from ..config import cfg,speech,model,logs
+from ..config import cfg,speech,model,logs,hosted
 from ..database import Meeting,Session,save
 from ..services.video_processor import probe
 from ..services.audio_extractor import extract
 from ..services.transcription import transcribe
 from ..services.ai_analyzer import analyze
+if hosted:
+    from ..services.media import probe,extract
 
 pool=ThreadPoolExecutor(max_workers=int(cfg['MAX_CONCURRENT_JOBS']))
 lock=Lock()
 log=logging.getLogger('jobs')
-log.addHandler(logging.FileHandler(logs/'jobs.log'))
+if not hosted:
+    log.addHandler(logging.FileHandler(logs/'jobs.log'))
 def process(i,path,text):
     try:
         if not text:
@@ -40,6 +43,9 @@ def enqueue(path,name,source):
         digest=hashlib.file_digest(f,'sha256').hexdigest()
     with lock:
         with Session.begin() as s:
+            if hosted:
+                from sqlalchemy import text
+                s.execute(text('SELECT pg_advisory_xact_lock(:id)'),{'id':int(digest[:15],16)})
             m=s.query(Meeting).filter_by(digest=digest).first()
             if m and m.status!='Ошибка':
                 shutil.rmtree(path.parent)
@@ -48,6 +54,13 @@ def enqueue(path,name,source):
                 m=Meeting(name=name,title=name,date=datetime.now().isoformat(timespec='seconds'),source=source,duration=duration,digest=digest)
                 s.add(m)
             m.status='В очереди'
+            if hosted:
+                m.started_at=time.time()
+                if not m.date.endswith('Z'):
+                    m.date+='Z'
             m.error=None
-        pool.submit(process,m.id,path,m.transcript)
-        return m.id
+        if not hosted:
+            pool.submit(process,m.id,path,m.transcript)
+    if hosted:
+        process(m.id,path,m.transcript)
+    return m.id
